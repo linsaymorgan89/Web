@@ -90,12 +90,13 @@ export async function onRequest(context) {
   const { request, next } = context;
   const url = new URL(request.url);
 
-  // Leave the admin API fully reachable for the concurrent admin-work agent.
-  if (url.pathname.startsWith('/api/admin')) {
-    return next();
-  }
+  // Launch state: the public site is OPEN. Only the /admin panel is gated so
+  // Morgan stays the only one who can edit content. Everything else -- public
+  // pages, assets, and all /api/* routes (including /api/admin, which the
+  // publish pipeline reads unauthenticated) -- passes straight through.
+  const isAdmin = url.pathname === '/admin' || url.pathname.startsWith('/admin/');
 
-  // Handle password submission.
+  // Handle admin password submission.
   if (url.pathname === '/__auth' && request.method === 'POST') {
     let submitted = '';
     try {
@@ -107,7 +108,7 @@ export async function onRequest(context) {
 
     if (submitted === SITE_PASSWORD) {
       const headers = new Headers();
-      headers.set('location', '/');
+      headers.set('location', '/admin');
       headers.append(
         'set-cookie',
         `${COOKIE_NAME}=${COOKIE_VALUE}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`
@@ -118,11 +119,16 @@ export async function onRequest(context) {
     return renderGate('Incorrect password.', 401);
   }
 
-  // Already authenticated -> pass through to the real site (Astro pages, other functions, assets).
+  // Public site: anything that isn't /admin is open.
+  if (!isAdmin) {
+    return next();
+  }
+
+  // /admin -> require the password cookie.
   if (hasValidCookie(request)) {
     return next();
   }
 
-  // Not authenticated -> serve ONLY the password prompt. Nothing else is fetched or rendered.
+  // Not authenticated on /admin -> serve ONLY the password prompt.
   return renderGate(null, 401);
 }
