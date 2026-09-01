@@ -20,6 +20,8 @@
         .replace(/'/g, '&#39;');
     }
 
+    const BUNNY_CDN_HOST = 'vz-9f09aa26-0a1.b-cdn.net';
+
     // Tab switching
     document.querySelectorAll('.admin-tab').forEach(tab => {
       tab.addEventListener('click', (e) => {
@@ -38,6 +40,7 @@
           if (tabId === 'posts' && document.getElementById('posts-loading')) loadPosts();
           if (tabId === 'gallery' && document.getElementById('gallery-loading')) loadGallery();
           if (tabId === 'services' && document.getElementById('services-loading')) loadServices();
+          if (tabId === 'videos' && document.getElementById('videos-loading')) loadVideos();
         }
       });
     });
@@ -111,6 +114,180 @@
       } catch (err) {
         container.innerHTML = '<p style="color:var(--error);">Failed to load gallery: ' + err.message + '</p>';
       }
+    }
+
+    async function loadVideos() {
+      const container = document.getElementById('videos-loading');
+      if (!container || container.dataset.loaded) return;
+      container.innerHTML = '<p>Loading videos...</p>';
+      try {
+        const res = await fetch('/api/admin?model=videos');
+        if (!res.ok) throw new Error('Failed to load');
+        const data = await res.json();
+        container.innerHTML = '';
+        container.dataset.loaded = 'true';
+        renderVideosList(container, Array.isArray(data) ? data : []);
+      } catch (err) {
+        container.innerHTML = '<p style="color:var(--error);">Failed to load videos: ' + err.message + '</p>';
+      }
+    }
+
+    function fmtDuration(sec) {
+      sec = Math.round(sec || 0);
+      const m = Math.floor(sec / 60), s = sec % 60;
+      return m + ':' + (s < 10 ? '0' : '') + s;
+    }
+
+    function renderVideosList(container, items) {
+      const grid = document.createElement('div');
+      grid.style.display = 'grid';
+      grid.style.gridTemplateColumns = 'repeat(auto-fill, minmax(200px, 1fr))';
+      grid.style.gap = '1rem';
+      grid.setAttribute('data-videos-container', 'true');
+
+      function addVideoCard(video) {
+        const card = document.createElement('div');
+        card.className = 'video-card';
+        card.style.position = 'relative';
+        card.style.border = '1px solid var(--grey-line)';
+        card.style.borderRadius = '4px';
+        card.style.overflow = 'hidden';
+        const poster = video.poster || (video.guid ? ('https://' + BUNNY_CDN_HOST + '/' + video.guid + '/thumbnail.jpg') : '');
+        card.innerHTML =
+          '<div style="position:relative; background:#000; aspect-ratio:16/9;">' +
+            '<img class="video-thumb" src="' + escapeHtml(poster) + '" alt="" style="width:100%; height:100%; object-fit:cover; display:block;" />' +
+            (video.duration ? '<span style="position:absolute; bottom:0.35rem; right:0.35rem; background:rgba(0,0,0,0.75); color:#fff; font-size:0.7rem; padding:0.1rem 0.35rem; border-radius:3px;">' + fmtDuration(video.duration) + '</span>' : '') +
+          '</div>' +
+          '<button type="button" class="video-remove" title="Delete video" style="position:absolute; top:0.35rem; right:0.35rem; width:1.75rem; height:1.75rem; border-radius:50%; border:none; background:rgba(0,0,0,0.65); color:#fff; cursor:pointer; font-size:1rem; line-height:1;">&times;</button>' +
+          '<input type="text" class="video-title-input" value="' + escapeHtml(video.title || '') + '" placeholder="Title" style="width:100%; box-sizing:border-box; border:none; border-top:1px solid var(--grey-line); padding:0.4rem; font-size:0.8rem;" />' +
+          '<input type="hidden" class="video-guid-input" value="' + escapeHtml(video.guid || '') + '" />' +
+          '<input type="hidden" class="video-duration-input" value="' + escapeHtml(String(video.duration || 0)) + '" />' +
+          '<input type="hidden" class="video-poster-input" value="' + escapeHtml(poster) + '" />';
+        card.querySelector('.video-remove').addEventListener('click', () => card.remove());
+        grid.appendChild(card);
+        return card;
+      }
+
+      items.forEach((v) => addVideoCard(v));
+      container.appendChild(grid);
+
+      const up = document.createElement('div');
+      up.style.marginTop = '1.5rem';
+      up.style.padding = '1.25rem';
+      up.style.border = '1px dashed var(--grey-line)';
+      up.style.borderRadius = '6px';
+      up.innerHTML =
+        '<label style="display:block; font-size:0.85rem; color:var(--ink-soft); margin-bottom:0.5rem;">Upload a new video (.mp4 / .mov)</label>' +
+        '<input type="file" accept="video/*" class="video-upload-input" />' +
+        '<input type="text" class="video-upload-title" placeholder="Title (optional)" style="display:block; margin-top:0.6rem; max-width:360px;" />' +
+        '<button type="button" class="video-upload-btn btn btn-pink" style="margin-top:0.75rem;">Upload</button>' +
+        '<div class="video-upload-status" style="margin-top:0.75rem; font-size:0.85rem; color:var(--ink-soft);"></div>' +
+        '<div class="video-upload-bar-wrap" style="display:none; margin-top:0.5rem; height:6px; background:#eee; border-radius:3px; overflow:hidden;"><div class="video-upload-bar" style="height:100%; width:0%; background:var(--pink);"></div></div>';
+      container.appendChild(up);
+
+      const fileInput = up.querySelector('.video-upload-input');
+      const titleInput = up.querySelector('.video-upload-title');
+      const uploadBtn = up.querySelector('.video-upload-btn');
+      const statusEl = up.querySelector('.video-upload-status');
+      const barWrap = up.querySelector('.video-upload-bar-wrap');
+      const bar = up.querySelector('.video-upload-bar');
+
+      function pollStatus(guid, title) {
+        let tries = 0;
+        const timer = setInterval(async () => {
+          tries++;
+          try {
+            const res = await fetch('/api/admin', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'video_status', guid }),
+            });
+            const s = await res.json();
+            if (!res.ok) throw new Error(s.error || 'status failed');
+            if (s.ready) {
+              clearInterval(timer);
+              statusEl.style.color = 'green';
+              statusEl.textContent = 'Video ready! Added below — click "Save & Publish" to put it live.';
+              addVideoCard({ guid, title: title || s.title, duration: s.length, poster: s.thumbnail });
+              bar.style.width = '0%'; barWrap.style.display = 'none';
+              fileInput.value = ''; titleInput.value = ''; uploadBtn.disabled = false;
+            } else if (s.failed) {
+              clearInterval(timer);
+              statusEl.style.color = 'var(--error)';
+              statusEl.textContent = 'Bunny reported an encoding error for this video.';
+              uploadBtn.disabled = false;
+            } else {
+              statusEl.textContent = 'Processing video... (' + (s.status === 3 ? 'transcoding' : 'queued') + ')';
+            }
+          } catch (err) {
+            if (tries > 120) { clearInterval(timer); statusEl.textContent = 'Stopped checking — reload to see status.'; uploadBtn.disabled = false; }
+          }
+        }, 5000);
+      }
+
+      uploadBtn.addEventListener('click', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) { statusEl.textContent = 'Pick a video file first.'; return; }
+        if (typeof tus === 'undefined') { statusEl.textContent = 'Uploader not loaded — refresh the page.'; return; }
+        const title = (titleInput.value || file.name).trim();
+        uploadBtn.disabled = true;
+        statusEl.style.color = 'var(--ink-soft)';
+        statusEl.textContent = 'Preparing upload...';
+        try {
+          const res = await fetch('/api/admin', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'create_video_upload', title }),
+          });
+          const info = await res.json();
+          if (!res.ok) throw new Error(info.error || 'Failed to prepare upload');
+          barWrap.style.display = 'block';
+          const upload = new tus.Upload(file, {
+            endpoint: 'https://video.bunnycdn.com/tusupload',
+            retryDelays: [0, 3000, 5000, 10000, 20000, 30000],
+            headers: {
+              AuthorizationSignature: info.signature,
+              AuthorizationExpire: String(info.expire),
+              VideoId: info.guid,
+              LibraryId: String(info.libraryId),
+            },
+            metadata: { filetype: file.type, title },
+            onError: (err) => { statusEl.style.color = 'var(--error)'; statusEl.textContent = 'Upload error: ' + err; uploadBtn.disabled = false; },
+            onProgress: (sent, total) => {
+              const pct = total ? Math.round((sent / total) * 100) : 0;
+              bar.style.width = pct + '%';
+              statusEl.textContent = 'Uploading... ' + pct + '%';
+            },
+            onSuccess: () => {
+              statusEl.textContent = 'Uploaded. Processing video (this can take a few minutes)...';
+              pollStatus(info.guid, title);
+            },
+          });
+          upload.start();
+        } catch (err) {
+          statusEl.style.color = 'var(--error)';
+          statusEl.textContent = 'Error: ' + err.message;
+          uploadBtn.disabled = false;
+        }
+      });
+    }
+
+    function serializeVideos() {
+      const container = document.getElementById('videos-loading');
+      if (!container || !container.dataset.loaded) return null;
+      const videos = [];
+      container.querySelectorAll('[data-videos-container] > .video-card').forEach((card) => {
+        const guidEl = card.querySelector('.video-guid-input');
+        const titleEl = card.querySelector('.video-title-input');
+        const durEl = card.querySelector('.video-duration-input');
+        const posterEl = card.querySelector('.video-poster-input');
+        const g = guidEl ? guidEl.value.trim() : '';
+        if (g) videos.push({
+          guid: g,
+          title: titleEl ? titleEl.value.trim() : '',
+          duration: durEl ? Number(durEl.value) || 0 : 0,
+          poster: posterEl ? posterEl.value.trim() : '',
+        });
+      });
+      return videos;
     }
 
     function renderRatesTable(container, items, kind, title) {
@@ -882,6 +1059,8 @@
       if (posts) data.posts = posts;
       const gallery = serializeGallery();
       if (gallery) data.gallery = gallery;
+      const videos = serializeVideos();
+      if (videos) data.videos = videos;
       const services = serializeServices();
       if (services) data.services = services;
       return data;

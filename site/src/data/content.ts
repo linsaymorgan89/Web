@@ -6,6 +6,7 @@ import toursRaw from './tours.json';
 import postsRaw from './posts.json';
 import galleryRaw from './gallery.json';
 import servicesRaw from './services.json';
+import videosRaw from './videos.json';
 
 export type Post = {
   slug: string;
@@ -49,6 +50,13 @@ export type GalleryPhoto = {
   alt: string;
 };
 
+export type Video = {
+  guid: string;
+  title: string;
+  duration?: number;
+  poster?: string;
+};
+
 export const site = siteRaw as unknown as SiteContent;
 export const rates = ratesRaw as unknown as RatesContent;
 export const tours = toursRaw as unknown as Tour[];
@@ -56,3 +64,4 @@ export const posts = (postsRaw as unknown as { posts: Post[]; categories: Record
 export const categories = (postsRaw as unknown as { posts: Post[]; categories: Record<string, string> }).categories;
 export const gallery = galleryRaw as unknown as GalleryPhoto[];
 export const services = servicesRaw as unknown as string[];
+export const videos = videosRaw as unknown as Video[];

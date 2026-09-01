@@ -28,6 +28,7 @@ const meta = {
         <button class="admin-tab" data-tab="tours">Tours</button>
         <button class="admin-tab" data-tab="posts">Posts</button>
         <button class="admin-tab" data-tab="gallery">Gallery</button>
+        <button class="admin-tab" data-tab="videos">Videos</button>
         <button class="admin-tab" data-tab="services">Services</button>
       </div>
 
@@ -104,6 +105,13 @@ const meta = {
           <div id="gallery-loading">Loading...</div>
         </div>
 
+        <!-- Videos Tab -->
+        <div id="tab-videos" class="tab-pane" style="display: none;">
+          <h2>Videos</h2>
+          <p style="color: var(--ink-soft); margin-bottom: 1.5rem;">Upload videos — they stream fast on any device. New uploads take a few minutes to process before you can publish them.</p>
+          <div id="videos-loading">Loading...</div>
+        </div>
+
         <!-- Services Tab -->
         <div id="tab-services" class="tab-pane" style="display: none;">
           <h2>Services</h2>
@@ -166,5 +174,6 @@ const meta = {
     }
   </style>
 
+  <script src="https://cdn.jsdelivr.net/npm/tus-js-client@4/dist/tus.min.js" defer></script>
   <script src="/admin.js" defer></script>
 </Base>

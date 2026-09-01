@@ -59,6 +59,7 @@ def main():
     posts_obj = d.get("posts", {"categories": {}, "posts": []})
     gallery = d.get("gallery", [])
     services = d.get("services", [])
+    videos = d.get("videos", [])
 
     # normalize posts shape (export may give {posts,categories})
     if isinstance(posts_obj, list):
@@ -112,6 +113,7 @@ def main():
     (DATA_DIR / "posts.json").write_text(json.dumps(posts_obj, indent=2) + "\n")
     (DATA_DIR / "gallery.json").write_text(json.dumps(gallery, indent=2) + "\n")
     (DATA_DIR / "services.json").write_text(json.dumps(services, indent=2) + "\n")
+    (DATA_DIR / "videos.json").write_text(json.dumps(videos, indent=2) + "\n")
     print("data files written")
 
 

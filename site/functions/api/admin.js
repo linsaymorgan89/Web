@@ -18,6 +18,21 @@ import toursSeed from '../../src/data/tours.json';
 import postsSeed from '../../src/data/posts.json';
 import gallerySeed from '../../src/data/gallery.json';
 import servicesSeed from '../../src/data/services.json';
+import videosSeed from '../../src/data/videos.json';
+
+const BUNNY_LIBRARY_ID = '741179';
+const BUNNY_CDN_HOST = 'vz-9f09aa26-0a1.b-cdn.net';
+const BUNNY_VIDEO_API = 'https://video.bunnycdn.com';
+const ADMIN_COOKIE = 'tem_gate=granted-9f2e7a1c';
+
+async function sha256Hex(str) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hasAdminCookie(request) {
+  return (request.headers.get('cookie') || '').includes(ADMIN_COOKIE);
+}
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -39,6 +54,10 @@ export async function onRequest(context) {
         return await handleSave(env, body.data);
       } else if (body.action === 'publish') {
         return await handlePublish(env, body.data);
+      } else if (body.action === 'create_video_upload') {
+        return await handleCreateVideoUpload(env, request, body);
+      } else if (body.action === 'video_status') {
+        return await handleVideoStatus(env, request, body);
       } else {
         return Response.json({ error: 'Invalid action' }, { status: 400 });
       }
@@ -82,6 +101,10 @@ async function handleExport(env) {
     value = await env.TEM_USERS.get('admin:services');
     result.services = value ? JSON.parse(value) : servicesSeed;
 
+    // videos
+    value = await env.TEM_USERS.get('admin:videos');
+    result.videos = value ? JSON.parse(value) : videosSeed;
+
     // Include publish timestamp if set
     const pending = await env.TEM_USERS.get('admin:publish_pending');
     result.publishPending = pending ? parseInt(pending, 10) : 0;
@@ -93,7 +116,7 @@ async function handleExport(env) {
 
 async function handleGet(env, model) {
   // Load from KV, or fall back to seed data if not yet published
-  const available = ['site', 'rates', 'tours', 'posts', 'gallery', 'services'];
+  const available = ['site', 'rates', 'tours', 'posts', 'gallery', 'services', 'videos'];
   if (model && !available.includes(model)) {
     return Response.json({ error: 'Invalid model' }, { status: 400 });
   }
@@ -124,6 +147,8 @@ async function handleGet(env, model) {
           return Response.json(gallerySeed);
         } else if (model === 'services') {
           return Response.json(servicesSeed);
+        } else if (model === 'videos') {
+          return Response.json(videosSeed);
         }
       }
     } else {
@@ -160,6 +185,9 @@ async function handleSave(env, data) {
     }
     if (data.services) {
       await env.TEM_USERS.put('admin:services', JSON.stringify(data.services));
+    }
+    if (data.videos) {
+      await env.TEM_USERS.put('admin:videos', JSON.stringify(data.videos));
     }
     return Response.json({ success: true });
   } catch (e) {
@@ -199,5 +227,56 @@ async function handlePublish(env, data) {
     return Response.json({ success: true, publishedAt: timestamp });
   } catch (e) {
     return Response.json({ error: 'Publish flag failed: ' + e.message }, { status: 500 });
+  }
+}
+
+async function handleCreateVideoUpload(env, request, body) {
+  if (!hasAdminCookie(request)) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  const apiKey = env.BUNNY_STREAM_API_KEY;
+  if (!apiKey) return Response.json({ error: 'Bunny not configured' }, { status: 500 });
+  const title = (body.title || 'Untitled').toString().slice(0, 200);
+  try {
+    const createRes = await fetch(`${BUNNY_VIDEO_API}/library/${BUNNY_LIBRARY_ID}/videos`, {
+      method: 'POST',
+      headers: { AccessKey: apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ title }),
+    });
+    if (!createRes.ok) {
+      const t = await createRes.text();
+      return Response.json({ error: 'Bunny create failed: ' + createRes.status + ' ' + t }, { status: 502 });
+    }
+    const created = await createRes.json();
+    const guid = created.guid;
+    const expire = Math.floor(Date.now() / 1000) + 3600;
+    const signature = await sha256Hex(`${BUNNY_LIBRARY_ID}${apiKey}${expire}${guid}`);
+    return Response.json({ guid, libraryId: BUNNY_LIBRARY_ID, signature, expire });
+  } catch (e) {
+    return Response.json({ error: 'Create upload failed: ' + e.message }, { status: 500 });
+  }
+}
+
+async function handleVideoStatus(env, request, body) {
+  if (!hasAdminCookie(request)) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  const apiKey = env.BUNNY_STREAM_API_KEY;
+  if (!apiKey) return Response.json({ error: 'Bunny not configured' }, { status: 500 });
+  const guid = (body.guid || '').toString();
+  if (!guid) return Response.json({ error: 'Missing guid' }, { status: 400 });
+  try {
+    const res = await fetch(`${BUNNY_VIDEO_API}/library/${BUNNY_LIBRARY_ID}/videos/${guid}`, {
+      headers: { AccessKey: apiKey, Accept: 'application/json' },
+    });
+    if (!res.ok) return Response.json({ error: 'Bunny status failed: ' + res.status }, { status: 502 });
+    const v = await res.json();
+    return Response.json({
+      status: v.status,
+      ready: v.status === 4,
+      failed: v.status === 5,
+      length: v.length || 0,
+      title: v.title || '',
+      guid: v.guid,
+      thumbnail: `https://${BUNNY_CDN_HOST}/${v.guid}/thumbnail.jpg`,
+    });
+  } catch (e) {
+    return Response.json({ error: 'Status failed: ' + e.message }, { status: 500 });
   }
 }
