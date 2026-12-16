@@ -7,17 +7,13 @@
 //   POST /__auth, correct password  -> Set-Cookie + 302 redirect to /
 //   POST /__auth, wrong password    -> re-render password page with error, no cookie
 //
-// The password itself lives only in this server-side file; it is never sent to the client
-// except as part of the httpOnly cookie value (which the browser can't read via JS either).
+// Current state: only /admin is gated (see onRequest). The password is checked against
+// the encrypted env var ADMIN_PASSWORD; the login cookie is HMAC-signed and expires.
 
-const SITE_PASSWORD = 'Nympho';
-const COOKIE_NAME = 'tem_gate';
-const COOKIE_MAX_AGE = 60 * 60 * 24 * 30; // 30 days
+import { checkPassword, isAdmin as hasAdminSession, makeSessionCookie, adminConfigured } from '../src/server/admin-auth.js';
 
-// Simple non-secret token derived from the password so we don't store the plaintext
-// password itself in the cookie. Not cryptographically signed (no secret key available
-// here), but it's opaque and only checked server-side against the same constant.
-const COOKIE_VALUE = 'granted-9f2e7a1c';
+// The admin password is NOT stored here: it lives in the Cloudflare Pages
+// encrypted env var ADMIN_PASSWORD (see src/server/admin-auth.js).
 
 function passwordPageHtml(errorMsg) {
   return `<!doctype html>
@@ -74,20 +70,8 @@ function renderGate(errorMsg, status = 401) {
   });
 }
 
-function hasValidCookie(request) {
-  const cookieHeader = request.headers.get('cookie') || '';
-  const cookies = Object.fromEntries(
-    cookieHeader.split(';').map((c) => {
-      const idx = c.indexOf('=');
-      if (idx === -1) return [c.trim(), ''];
-      return [c.slice(0, idx).trim(), c.slice(idx + 1).trim()];
-    })
-  );
-  return cookies[COOKIE_NAME] === COOKIE_VALUE;
-}
-
 export async function onRequest(context) {
-  const { request, next } = context;
+  const { request, next, env } = context;
   const url = new URL(request.url);
 
   // Launch state: the public site is OPEN. Only the /admin panel is gated so
@@ -106,16 +90,20 @@ export async function onRequest(context) {
       // ignore, treat as wrong password
     }
 
-    if (submitted === SITE_PASSWORD) {
+    if (!adminConfigured(env)) {
+      return renderGate('Admin login is not configured.', 503);
+    }
+    if (await checkPassword(env, submitted)) {
       const headers = new Headers();
       headers.set('location', '/admin');
-      headers.append(
-        'set-cookie',
-        `${COOKIE_NAME}=${COOKIE_VALUE}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`
-      );
+      headers.append('set-cookie', await makeSessionCookie(env));
+      // clear the old unsigned cookie from before Dec 2026
+      headers.append('set-cookie', 'tem_gate=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax');
       return new Response(null, { status: 302, headers });
     }
 
+    // slow down password guessing
+    await new Promise((r) => setTimeout(r, 1000));
     return renderGate('Incorrect password.', 401);
   }
 
@@ -125,7 +113,7 @@ export async function onRequest(context) {
   }
 
   // /admin -> require the password cookie.
-  if (hasValidCookie(request)) {
+  if (await hasAdminSession(request, env)) {
     return next();
   }
 

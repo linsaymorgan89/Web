@@ -19,20 +19,17 @@ import postsSeed from '../../src/data/posts.json';
 import gallerySeed from '../../src/data/gallery.json';
 import servicesSeed from '../../src/data/services.json';
 import videosSeed from '../../src/data/videos.json';
+import { isAdmin, unauthorized } from '../../src/server/admin-auth.js';
 
 const BUNNY_LIBRARY_ID = '741179';
 const BUNNY_CDN_HOST = 'vz-9f09aa26-0a1.b-cdn.net';
 const BUNNY_VIDEO_API = 'https://video.bunnycdn.com';
-const ADMIN_COOKIE = 'tem_gate=granted-9f2e7a1c';
 
 async function sha256Hex(str) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function hasAdminCookie(request) {
-  return (request.headers.get('cookie') || '').includes(ADMIN_COOKIE);
-}
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -41,9 +38,16 @@ export async function onRequest(context) {
   const action = url.searchParams.get('action');
 
   if (action === 'export') {
-    // Export all admin content for the deployer script (no auth required; called by cron)
+    // Export all admin content for the publish workflow. Read-only and public:
+    // it only contains what the built site shows anyway.
     return await handleExport(env);
-  } else if (request.method === 'GET') {
+  }
+
+  // Everything else (loading the editor, save, publish, video upload) needs
+  // a valid admin login (signed cookie set by /__auth in _middleware.js).
+  if (!(await isAdmin(request, env))) return unauthorized();
+
+  if (request.method === 'GET') {
     // Load content for the admin UI
     return await handleGet(env, model);
   } else if (request.method === 'POST') {
@@ -231,7 +235,7 @@ async function handlePublish(env, data) {
 }
 
 async function handleCreateVideoUpload(env, request, body) {
-  if (!hasAdminCookie(request)) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!(await isAdmin(request, env))) return unauthorized();
   const apiKey = env.BUNNY_STREAM_API_KEY;
   if (!apiKey) return Response.json({ error: 'Bunny not configured' }, { status: 500 });
   const title = (body.title || 'Untitled').toString().slice(0, 200);
@@ -256,7 +260,7 @@ async function handleCreateVideoUpload(env, request, body) {
 }
 
 async function handleVideoStatus(env, request, body) {
-  if (!hasAdminCookie(request)) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!(await isAdmin(request, env))) return unauthorized();
   const apiKey = env.BUNNY_STREAM_API_KEY;
   if (!apiKey) return Response.json({ error: 'Bunny not configured' }, { status: 500 });
   const guid = (body.guid || '').toString();
