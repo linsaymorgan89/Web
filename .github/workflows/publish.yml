@@ -10,9 +10,11 @@ name: Publish site
 #   - "Run workflow" button on the Actions tab -> always deploys
 #   - repository_dispatch "publish" (optional instant trigger from /admin)
 #
-# Needs ONE repository secret: CF_PAGES_DEPLOY_TOKEN (a Cloudflare API token
-# with "Cloudflare Pages: Edit" on Morgan's account). Until it is set, runs
-# still build (to catch errors) but skip the deploy step without failing.
+# No GitHub secret needed: the deploy step proves its identity to the site's
+# own /api/deploy-token function with a GitHub OIDC token, and that function
+# hands back the Cloudflare Pages deploy token (stored encrypted in the Pages
+# project as PAGES_DEPLOY_TOKEN). See site/functions/api/deploy-token.js.
+# If a repo secret CF_PAGES_DEPLOY_TOKEN is ever added, it is used instead.
 # (The old CLOUDFLARE_API_TOKEN secret in this repo expired in Aug 2026 and is
 # deliberately NOT used; it can be deleted.)
 
@@ -32,10 +34,12 @@ concurrency:
 permissions:
   contents: read
   actions: write   # only used to keep the 15-minute schedule switched on
+  id-token: write  # GitHub OIDC token for /api/deploy-token
 
 env:
   EXPORT_URL: https://theeroticmorgan-6le.pages.dev/api/admin?action=export
   STATE_URL: https://theeroticmorgan-6le.pages.dev/publish-state.txt
+  BROKER_URL: https://theeroticmorgan-6le.pages.dev/api/deploy-token
   CLOUDFLARE_ACCOUNT_ID: ed1389f621e2e27d72e3bec9e5de03a5
   PAGES_PROJECT: theeroticmorgan
 
@@ -61,14 +65,8 @@ jobs:
 
       - name: Anything new to publish?
         id: check
-        env:
-          HAS_TOKEN: ${{ secrets.CF_PAGES_DEPLOY_TOKEN != '' }}
         run: |
           set -uo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = "schedule" ] && [ "${HAS_TOKEN}" != "true" ]; then
-            echo "CF_PAGES_DEPLOY_TOKEN not set yet - scheduled publishing is off."
-            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
           CB="$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           if ! curl -fsS -m 120 -A "tem-gh-publish/1.0" "${EXPORT_URL}&_cb=${CB}" -o /tmp/export.json \
              || grep -q '"error"' /tmp/export.json; then
@@ -111,11 +109,24 @@ jobs:
         if: steps.check.outputs.go == 'true'
         working-directory: site
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_PAGES_DEPLOY_TOKEN }}
+          REPO_SECRET_TOKEN: ${{ secrets.CF_PAGES_DEPLOY_TOKEN }}
           WRANGLER_SEND_METRICS: 'false'
         run: |
-          if [ -z "${CLOUDFLARE_API_TOKEN}" ]; then
-            echo "::warning::CF_PAGES_DEPLOY_TOKEN secret is not set yet - site built OK but NOT deployed."
-            exit 0
+          set -uo pipefail
+          give_up() {
+            # scheduled runs retry in 15 min anyway; don't fail (no email spam)
+            if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then echo "::warning::$1 - will retry next tick"; exit 0; fi
+            echo "::error::$1"; exit 1
+          }
+          TOKEN="${REPO_SECRET_TOKEN}"
+          if [ -z "$TOKEN" ]; then
+            OIDC="$(curl -fsS -m 30 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=theeroticmorgan-deploy" | jq -r .value)" || OIDC=""
+            [ -n "$OIDC" ] && [ "$OIDC" != "null" ] || give_up "could not get a GitHub OIDC token"
+            TOKEN="$(curl -fsS -m 30 -X POST -H "Authorization: Bearer ${OIDC}" "${BROKER_URL}" | jq -r .token)" || TOKEN=""
+            [ -n "$TOKEN" ] && [ "$TOKEN" != "null" ] || give_up "deploy-token broker refused or unreachable"
           fi
-          npx --yes wrangler@4 pages deploy dist --project-name="${PAGES_PROJECT}" --branch=main --commit-dirty=true
+          echo "::add-mask::${TOKEN}"
+          CLOUDFLARE_API_TOKEN="$TOKEN" npx --yes wrangler@4 pages deploy dist \
+            --project-name="${PAGES_PROJECT}" --branch=main --commit-dirty=true \
+            || give_up "wrangler deploy failed"
